@@ -26,3 +26,5 @@ standalone/exceptions.d
 standalone/exceptions.o
 standalone/standalone.d
 standalone/standalone.o
+
+pin_kit/
