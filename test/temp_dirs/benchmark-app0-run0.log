@@ -1,0 +1,8 @@
+[PARSEC] Benchmarks to run: blackscholes
+
+[PARSEC] [========== Running benchmark blackscholes ==========]
+[PARSEC] Setting up run directory.
+[PARSEC] Unpacking benchmark input 'simlarge'.
+in_64K.txt
+[PARSEC] Running '/home/hikey/Desktop/Workbench/CoMeT/record-trace --routine-tracing -o /tmp/tmpVd4jVn/run_benchmarks -e 1 -r 1 -s 0 --roi -- /home/hikey/Desktop/Workbench/CoMeT/benchmarks/parsec/parsec-2.1/pkgs/apps/blackscholes/inst/amd64-linux.gcc-sniper/bin/blackscholes 15 in_64K.txt prices.txt':
+[PARSEC] [---------- Beginning of output ----------]

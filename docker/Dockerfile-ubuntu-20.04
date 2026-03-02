@@ -21,6 +21,7 @@ RUN apt-get update && apt-get install -y \
     automake \
     build-essential \
     curl \
+    libcurl4-openssl-dev \
     wget \
     libboost-dev \
     libsqlite3-dev \

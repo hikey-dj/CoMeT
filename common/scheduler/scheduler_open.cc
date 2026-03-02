@@ -19,6 +19,10 @@
 
 #include "policies/dramLowpower.h"
 
+// CoreMemDTM files
+#include "policies/coreMemDTM.h"
+#include "policies/dtmThreeQUTM.h"
+
 #include <iomanip>
 #include <random>
 #include <bits/stdc++.h>
@@ -40,6 +44,7 @@ SchedulerOpen::SchedulerOpen(ThreadManager *thread_manager)
 	frequencyStepSize = (int)(1000 * Sim()->getCfg()->getFloat("perf_model/core/frequency_step_size") + 0.5);
 	dvfsEpoch = atol(Sim()->getCfg()->getString("scheduler/open/dvfs/dvfs_epoch").c_str());
 	dramEpoch = atol(Sim()->getCfg()->getString("scheduler/open/dram/dram_epoch").c_str()); // Required for Dram policy.
+	threeQUtmEpoch = atol(Sim()->getCfg()->getString("scheduler/open/dtm/3qutm/epoch").c_str());
 
 	migrationEpoch = atol(Sim()->getCfg()->getString("scheduler/open/migration/epoch").c_str());
 
@@ -193,7 +198,75 @@ void SchedulerOpen::initDVFSPolicy(String policyName) {
 			dtmCriticalTemperature,
 			dtmRecoveredTemperature
 		);
-	} //else if (policyName ="XYZ") {... } //Place to instantiate a new DVFS logic. Implementation is put in "policies" package.
+	} else if (policyName == "coreMemDTM") {
+		 // ---- Fetch all configuration parameters for CoreMemDTM ----
+
+		 // 1. Get the DTM State Manager instance
+		 DtmStateManager *dtmManager = DtmStateManager::getInstance();
+
+		 // 2. Fetch parameters for Coarse-Grained DVFS
+		 std::vector<float> dvfs_temp_margins;
+		 std::vector<int> dvfs_frequencies;
+		 for (int i = 0; ; ++i) {
+		 	float margin = Sim()->getCfg()->getFloatArray("scheduler/open/dvfs/coreMemDTM/dvfs_temp_margins", i);
+		 	
+		 	// A negative value in the config file acts as a sentinel to end the list
+		 	if (margin < 0) break;
+		 	dvfs_temp_margins.push_back(margin);
+		 }
+
+		 for (int i = 0; ; ++i){
+			float freq_ghz = Sim()->getCfg()->getFloatArray("scheduler/open/dvfs/coreMemDTM/dvfs_frequencies_ghz", i);
+			if(freq_ghz < 0) break;
+		 	dvfs_frequencies.push_back(freq_ghz * 1000); // Convert GHz from config to MHz
+		 }
+
+		 // 3. Fetch parameters for Fine-Grained Stall Balancing
+		 std::vector<float> sb_temp_thresholds_C;
+		 std::vector<int> sb_stall_counts_S;
+		 for (int i = 0; ; ++i) {
+		 	float threshold = Sim()->getCfg()->getFloatArray("scheduler/open/dvfs/coreMemDTM/sb_temp_thresholds_c", i);
+		 	if (threshold < 0) break;
+		 	sb_temp_thresholds_C.push_back(threshold);
+		 }
+
+		 for(int i=0; ; ++i){
+			int count = Sim()->getCfg()->getIntArray("scheduler/open/dvfs/coreMemDTM/sb_stall_counts_s", i);
+			if(count < 0) break;
+			sb_stall_counts_S.push_back(count);
+		 }
+
+		 float alpha = Sim()->getCfg()->getFloat("scheduler/open/dvfs/coreMemDTM/alpha");
+		 float beta = Sim()->getCfg()->getFloat("scheduler/open/dvfs/coreMemDTM/beta");
+
+		 // ---- Instantiate the DVFSCoreMem Policy ----
+		 dvfsPolicy = new DVFSCoreMem(
+		 	performanceCounters,
+		 	numberOfCores,
+		 	minFrequency,
+		 	maxFrequency,
+		 	frequencyStepSize,
+		 	dtmManager,
+		 	dvfs_temp_margins,
+		 	dvfs_frequencies,
+		 	sb_temp_thresholds_C,
+		 	sb_stall_counts_S,
+		 	alpha,
+		 	beta
+		 );
+	 }	
+	 else if (policyName == "dtmThreeQUTM") {
+        // Initialize DVFSThreeQUTM with all necessary parameters
+        dvfsPolicy = new DVFSThreeQUTM(
+            performanceCounters, 
+            numberOfCores,
+            numberOfBanks,
+            minFrequency,
+            maxFrequency,
+            frequencyStepSize
+        );
+    }
+	//else if (policyName ="XYZ") {... } //Place to instantiate a new DVFS logic. Implementation is put in "policies" package.
 	else {
 		cout << "\n[Scheduler] [Error]: Unknown DVFS Algorithm" << endl;
  		exit (1);
@@ -572,7 +645,8 @@ core_id_t SchedulerOpen::threadCreate(thread_id_t thread_id) {
 	} else if (thread_id > 0 && thread_id <  numberOfTasks) 
 	{
 
-		schedule (thread_id, true, time);
+		cout << "\n[Scheduler]: Creating Initial Thread " << thread_id << " for Task " << app_id << endl;
+		schedule (app_id, true, time);
 
 	}
 
@@ -582,10 +656,11 @@ core_id_t SchedulerOpen::threadCreate(thread_id_t thread_id) {
 		m_thread_info.resize(m_thread_info.size() + 16);
 
 	if (m_thread_info[thread_id].hasAffinity()) {
-     		// Thread already has an affinity set at/before creation
+     	// Thread already has an affinity set at/before creation
+		cout << "\n[Scheduler]: Thread " << thread_id << " from Task " << app_id << " has explicit affinity. \n";
    	}
 	else {
-      		threadSetInitialAffinity(thread_id);
+      	threadSetInitialAffinity(thread_id);
    	}
 
    	// The first thread scheduled on this core can start immediately, the others have to wait
@@ -595,6 +670,7 @@ core_id_t SchedulerOpen::threadCreate(thread_id_t thread_id) {
       		m_thread_info[thread_id].setCoreRunning(free_core_id);
       		m_core_thread_running[free_core_id] = thread_id;
       		m_quantum_left[free_core_id] = m_quantum;
+			cout << "[Scheduler] Thread " << thread_id << " state updated to, " << Sim()->getThreadManager()->getThreadState(thread_id) << endl;
       		return free_core_id;
    	}
    	else {
@@ -769,6 +845,7 @@ void SchedulerOpen::threadSetInitialAffinity(thread_id_t thread_id)
    core_id_t core_id = getFreeCore(m_next_core);
    m_next_core = getNextCore(core_id);
 
+   cout << "\n[Scheduler]: Initial Affinity for Thread " << thread_id << " set to Core " << core_id << endl;
    m_thread_info[thread_id].setAffinitySingle(core_id);
 }
 
@@ -864,7 +941,10 @@ int SchedulerOpen::coreRequirementTranslation (String compositionString) {
 			int t[] = {1, 2, 0, 4, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 16};  // zeros are  placeholders, other parallelism values run but are suboptimal -> don't allow in the first place
 			requirements.insert(requirements.end(), std::begin(t), std::end(t));
 		}
-	} else {
+	} else if (suite == "spec") {
+    	// For SPEC benchmarks, assume single-threaded (1 core each)
+    	return 1;
+	}else {
 		cout <<"\n[Scheduler] [Error]: Can't find core requirement of " << compositionString << " (only PARSEC and SPLASH2 are implemented). Please add the profile." << endl;		
 		exit (1);
 	}
@@ -969,7 +1049,39 @@ void SchedulerOpen::initDramPolicy(String policyName) {
 			dtmCriticalTemperature,
 			dtmRecoveredTemperature
 		);
-	} //else if (policyName ="XYZ") {... } // Place to instantiate a new memory DTM logic. Implementation is put in "policies" package.
+	} else if (policyName == "coreMemDTM") {
+		// 1. Get the DTM State Manager instance
+		DtmStateManager *dtmManager = DtmStateManager::getInstance();
+
+		// 2. Fetch parameters for Memory DTM
+		std::vector<float> tempThresholds_M;
+		std::vector<int> channelCounts_L;
+		for (int i = 0; ; ++i) {
+			float threshold = Sim()->getCfg()->getFloatArray("scheduler/open/dram/dtm/coreMemDTM/temp_thresholds_m", i);
+			int count = Sim()->getCfg()->getIntArray("scheduler/open/dram/dtm/coreMemDTM/channel_counts_l", i);
+			if (threshold < 0 || count < 0) break;
+			tempThresholds_M.push_back(threshold);
+			channelCounts_L.push_back(count);
+		}
+
+		// ---- Instantiate the DramCoreMem Policy ----
+		dramPolicy = new DramCoreMem(
+			performanceCounters,
+			numberOfBanks,
+			dtmManager,
+			tempThresholds_M,
+			channelCounts_L
+		);
+	}
+	else if (policyName == "dtmThreeQUTM") {
+        // Initialize DramThreeQUTM - note that policy is already initialized by DVFSThreeQUTM
+        // Both policies share the same ThreeQUTMManager singleton
+        dramPolicy = new DramThreeQUTM(
+            performanceCounters, 
+            numberOfBanks
+        );
+    }
+	//else if (policyName ="XYZ") {... } // Place to instantiate a new memory DTM logic. Implementation is put in "policies" package.
 	else {
 		cout << "\n[Scheduler] [Error]: Unknown Dram Algorithm" << endl;
  		exit (1);
@@ -1086,6 +1198,11 @@ void SchedulerOpen::periodic(SubsecondTime time) {
 			checkFrequencies();
 		}
 	}
+
+	if ((Sim()->getCfg()->getString("scheduler/open/dvfs/logic") == "dtmThreeQUTM") && (time.getNS() % dvfsEpoch == 0)) {
+        std::cout << "\n[Scheduler]: 3QUTM Manager making decision at " << formatTime(time) << std::endl;
+        ThreeQUTMManager::getInstance()->make_decision();
+    }
 
 	if ((migrationPolicy != NULL) && (time.getNS() % migrationEpoch == 0)) {
 		cout << "\n[Scheduler]: Migration invoked at " << formatTime(time) << endl;

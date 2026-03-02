@@ -111,6 +111,10 @@ class SchedulerOpen : public SchedulerPinnedBase {
 		void executeDramPolicy();
 		void setMemBankMode(int bankNr, int mode);
 
+		// 3QUTM Unified Policy
+        bool threeQUtmPolicyEnabled = false;
+        long threeQUtmEpoch;
+
 		// migration
 		MigrationPolicy *migrationPolicy = NULL;
 		long migrationEpoch;
